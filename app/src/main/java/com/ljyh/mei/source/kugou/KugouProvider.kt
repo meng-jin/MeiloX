@@ -143,8 +143,8 @@ class KugouProvider(
                 FeedKind.DISCOVER -> client().recommend(categoryId?.toIntOrNull()?.coerceIn(1, 5) ?: 1)
             }
             feedSongs.forEach {
-                this.songs[it.hash] = it
-                this.songs[it.refValue()] = it
+                this@KugouProvider.songs[it.hash] = it
+                this@KugouProvider.songs[it.refValue()] = it
             }
             val section = SourceFeedSection(
                 id = "kugou_${kind.operation}",

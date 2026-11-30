@@ -43,6 +43,15 @@ import kotlin.coroutines.resumeWithException
 data class LocalEndpoint(val baseUrl: String, val secret: String, val variant: ApiVariant = ApiVariant.LITE)
 
 /** 每个应用进程每种变体各持有一个绑定，健康连接跨请求复用。 */
+/** 内置运行时的对外状态，供设置页展示。 */
+data class RuntimeStatus(
+    val state: RuntimeState,
+    val variant: ApiVariant,
+    val baseUrl: String? = null,
+)
+
+enum class RuntimeState { STOPPED, RUNNING, FAILED }
+
 object EmbeddedApi {
     private val mutex = Mutex()
     private val portLock = Any()
@@ -280,16 +289,7 @@ object EmbeddedApi {
         .callTimeout(4, TimeUnit.SECONDS)
         .build()
 
-    /** 内置运行时的对外状态，供设置页展示。 */
-data class RuntimeStatus(
-    val state: RuntimeState,
-    val variant: ApiVariant,
-    val baseUrl: String? = null,
-)
-
-enum class RuntimeState { STOPPED, RUNNING, FAILED }
-
-/** 独立于 SessionStore，绝不携带登录 Cookie。 */
+    /** 独立于 SessionStore，绝不携带登录 Cookie。 */
     internal suspend fun checkHealth(endpoint: LocalEndpoint, variant: ApiVariant) {
         val request = Request.Builder().url("${endpoint.baseUrl}/__lanmusic/health")
             .header("X-LanMusic-Key", endpoint.secret).get().build()
