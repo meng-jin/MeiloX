@@ -263,6 +263,16 @@
             android:taskAffinity=""
             android:theme="@style/Theme.Music.WidgetPlayback" />
 
+        <!-- 内置 KuGouMusicApi 运行时：正式版与概念版各自独立进程 -->
+        <service
+            android:name="dev.lanmusic.app.embedded.KugouLiteRuntimeService"
+            android:exported="false"
+            android:process=":kugou" />
+        <service
+            android:name="dev.lanmusic.app.embedded.KugouStandardRuntimeService"
+            android:exported="false"
+            android:process=":kugou_std" />
+
         <service
             android:name=".source.script.QuickJsEngineService"
             android:exported="false"

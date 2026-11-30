@@ -188,3 +188,17 @@ SF Pro is an Apple font included in this private, personal-use project as
 glyphs used by MeloX. It must not be extracted or redistributed separately,
 and public distribution of builds requires a fresh review of Apple's font
 license terms. Apple retains all rights in SF Pro.
+
+KuGouMusicApi
+-------------
+The built-in Kugou API runtime bundles KuGouMusicApi:
+https://github.com/MakcRe/KuGouMusicApi
+
+Copyright (c) Lines and contributors. Licensed under the MIT License:
+https://github.com/MakcRe/KuGouMusicApi/blob/master/LICENSE
+
+The bundled source is pinned to commit
+786fe07514b99158d19b24f7f5cea11977a1db67. Both the standard and lite
+(concept) bundles include the original MIT license text at the archive root.
+The Node.js runtime is nodejs-mobile 18.20.4; the JNI proxy and the Kotlin
+embedding layer are adapted from Kuyin 3.1.1.

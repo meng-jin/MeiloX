@@ -37,6 +37,7 @@ import timber.log.Timber
 class AppContext : Application(), SingletonImageLoader.Factory {
     @Inject lateinit var sourcePlugins: ScriptPluginManager
     @Inject lateinit var sourceArtwork: com.ljyh.mei.source.script.SourceArtworkStore
+    @Inject lateinit var kugouRegistry: com.ljyh.mei.source.core.ProviderRegistry
     @Inject internal lateinit var mcpService: McpService
     private val sourceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile private var imageCacheLimitMb = DefaultImageCacheLimitMb
@@ -50,9 +51,11 @@ class AppContext : Application(), SingletonImageLoader.Factory {
         }
     }
     override fun onCreate() {
-        // The isolated JavaScript worker must not initialize Hilt, accounts or app storage.
-        // Hilt injects from its Application.onCreate(), so this guard precedes super.
-        if (android.os.Process.isIsolated()) return
+        // The isolated JavaScript worker and the embedded Node runtimes must not
+        // initialize Hilt, accounts or app storage. Hilt injects from Application.onCreate(),
+        // so this guard precedes super.
+        if (android.os.Process.isIsolated() ||
+            android.app.Application.getProcessName().contains(":kugou")) return
         instance = this
         super.onCreate()
         // Timber owns its trees for the lifetime of this process, across Activity recreation.
@@ -60,6 +63,7 @@ class AppContext : Application(), SingletonImageLoader.Factory {
         Timber.plant(FileLoggingTree(applicationContext))
         imageCacheSettings.start()
         com.ljyh.mei.source.script.SourceArtworkRegistry.attach(sourceArtwork)
+        com.ljyh.mei.source.kugou.KugouBuiltIn.install(this, kugouRegistry)
         sourceScope.launch { sourcePlugins.loadInstalled() }
         mcpService.start()
     }

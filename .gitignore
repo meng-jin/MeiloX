@@ -16,6 +16,8 @@
 .cxx
 local.properties
 *.zip
+!app/src/main/assets/kugou-api.zip
+!app/src/main/assets/kugou-api-std.zip
 /app/release
 /app/debug
 *.log
