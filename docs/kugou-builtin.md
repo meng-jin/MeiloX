@@ -112,3 +112,18 @@ MeiloX 主进程
 均已确认打包进 APK。但因 CMake 构建被跳过，MeiloX 自身的 `native_audio_output` /
 `beatnet_native` 等原生库未包含，**该 APK 仅用于验证编译与打包，不建议作为日常安装包**。
 在具备 x86_64 Linux 构建机的环境中按正常命令构建即可得到完整 APK。
+
+## GitHub Actions 云端打包（最终）
+
+已登录账号 `meng-jin`，创建 fork `meng-jin/MeiloX` 并推送分支 `feat/kugou-builtin`。
+
+- 工作流：`.github/workflows/build-kugou-apk.yml`（同时在 fork 的 `main` 与功能分支上）
+- 成功运行：https://github.com/meng-jin/MeiloX/actions/runs/46402767020
+- 构建环境：GitHub `ubuntu-latest`，x86_64，完整 CMake/NDK 原生构建，**没有本机 qemu 限制**
+- 结果：所有步骤通过（含内置酷狗资产校验），`assembleDebug` 成功
+- 产物：从 Actions artifact 下载后保存到
+  `/sdcard/Download/DSH-Go/MeiloX-Kugou-GitHub.apk`（约 101 MB）
+
+已确认该 APK 同时包含：两个酷狗 API zip、`libnode.so`、`libkugou_server.so`、
+`libc++_shared.so`，以及 MeiloX 自身的 `libnative_audio_output.so` / `libbeatnet_native.so` /
+`libnetease_log_policy.so`。这是完整版本，区别于前面本机 qemu 环境产出的验证包。
