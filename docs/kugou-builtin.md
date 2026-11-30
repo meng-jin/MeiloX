@@ -130,3 +130,17 @@ MeiloX 主进程
 已确认该 APK 同时包含：两个酷狗 API zip、`libnode.so`、`libkugou_server.so`、
 `libc++_shared.so`，以及 MeiloX 自身的 `libnative_audio_output.so` / `libbeatnet_native.so` /
 `libnetease_log_policy.so`。这是完整版本，区别于前面本机 qemu 环境产出的验证包。
+
+## 三项遗留问题的处理（最新提交 e747c5f）
+
+- **显式重启/恢复**：新增 `EmbeddedApi.status()` 与 `EmbeddedApi.restart()`。Node 运行时无法在同一进程内
+  stop/restart，但服务运行在 `:kugou*` 独立进程：解绑触发进程结束，重新绑定得到全新 Node 实例，
+  因此设置页提供了确定性的「重启 API 服务」。
+- **登录 UI**：新增「设置 → 酷狗音乐 API」页面（路由 `setting/kugou`），支持正式版/概念版切换、
+  服务状态徽章、重启按钮、二维码登录（自动轮询）、手机号验证码登录、退出登录。
+  登录逻辑封装在 `source/kugou/KugouAuth.kt`，两个平台会话隔离。
+- **首页/发现页**：`KugouProvider` 实现 `FeedCapability`，提供每日推荐与发现推荐卡片，
+  解决选择酷狗后首页提示「此音源暂不支持这项功能」。
+
+云端验证：https://github.com/meng-jin/MeiloX/actions/runs/46408228974（BUILD SUCCESSFUL）
+新 APK：`/sdcard/Download/DSH-Go/MeiloX-Kugou-Settings.apk`
