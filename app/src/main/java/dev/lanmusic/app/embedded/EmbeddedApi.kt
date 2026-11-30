@@ -280,7 +280,16 @@ object EmbeddedApi {
         .callTimeout(4, TimeUnit.SECONDS)
         .build()
 
-    /** 独立于 SessionStore，绝不携带登录 Cookie。 */
+    /** 内置运行时的对外状态，供设置页展示。 */
+data class RuntimeStatus(
+    val state: RuntimeState,
+    val variant: ApiVariant,
+    val baseUrl: String? = null,
+)
+
+enum class RuntimeState { STOPPED, RUNNING, FAILED }
+
+/** 独立于 SessionStore，绝不携带登录 Cookie。 */
     internal suspend fun checkHealth(endpoint: LocalEndpoint, variant: ApiVariant) {
         val request = Request.Builder().url("${endpoint.baseUrl}/__lanmusic/health")
             .header("X-LanMusic-Key", endpoint.secret).get().build()
@@ -310,6 +319,44 @@ object EmbeddedApi {
                     }
                 }
             })
+        }
+    }
+
+    /** 只读状态：不启动服务，避免设置页打开时意外拉起 Node。 */
+    suspend fun status(context: Context, variant: ApiVariant): RuntimeStatus = mutex.withLock {
+        val connection = current[variant]
+        if (connection == null || !connection.alive()) {
+            RuntimeStatus(RuntimeState.STOPPED, variant)
+        } else {
+            val ready = connection.endpoint
+            if (ready == null) {
+                RuntimeStatus(RuntimeState.STOPPED, variant)
+            } else {
+                try {
+                    checkHealth(ready, variant)
+                    RuntimeStatus(RuntimeState.RUNNING, variant, ready.baseUrl)
+                } catch (_: Exception) {
+                    RuntimeStatus(RuntimeState.FAILED, variant, ready.baseUrl)
+                }
+            }
+        }
+    }
+
+    /**
+     * 受控重启。Node 运行时无法在同一进程内 stop/restart，但服务是独立进程：
+     * 解绑会触发 :kugou* 进程结束，重新绑定即得到全新的 Node 实例。
+     */
+    suspend fun restart(context: Context, variant: ApiVariant): RuntimeStatus {
+        mutex.withLock {
+            current[variant]?.let { discard(it) }
+        }
+        // 给独立进程死亡/rebind 冷却留出时间。
+        delay(700)
+        return try {
+            val endpoint = endpoint(context, variant)
+            RuntimeStatus(RuntimeState.RUNNING, variant, endpoint.baseUrl)
+        } catch (_: Exception) {
+            RuntimeStatus(RuntimeState.FAILED, variant)
         }
     }
 }

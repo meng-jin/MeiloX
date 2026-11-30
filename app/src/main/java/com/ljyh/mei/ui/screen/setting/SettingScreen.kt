@@ -83,6 +83,7 @@ fun SettingScreen(
                 SettingsEntry(stringResource(R.string.lyrics_settings), "quote.bubble") { Screen.LyricsSettings.navigate(navController) }
                 SettingsEntry(stringResource(R.string.settings_downloads), "arrow.down.circle") { Screen.DownloadSettings.navigate(navController) }
                 SettingsEntry(stringResource(R.string.storage_management), "internaldrive.fill") { Screen.StorageManagement.navigate(navController) }
+                SettingsEntry("酷狗音乐 API", "gearshape", false) { Screen.KugouSettings.navigate(navController) }
             }
         }
         val extensionScreens = listOf(

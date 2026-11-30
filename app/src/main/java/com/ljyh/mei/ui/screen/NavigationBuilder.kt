@@ -41,6 +41,7 @@ import com.ljyh.mei.ui.screen.setting.DownloadManageScreen
 import com.ljyh.mei.ui.screen.setting.DownloadSetting
 import com.ljyh.mei.ui.screen.setting.StorageManagementScreen
 import com.ljyh.mei.ui.screen.setting.GeneralSettings
+import com.ljyh.mei.ui.screen.setting.KugouSettings
 import com.ljyh.mei.ui.screen.setting.LocalMcpSettings
 import com.ljyh.mei.ui.screen.setting.PlaySetting
 import com.ljyh.mei.ui.screen.setting.EqualizerSettings
@@ -254,6 +255,10 @@ fun NavGraphBuilder.navigationBuilder(
 
     composable(Screen.StorageManagement.route) {
         StorageManagementScreen()
+    }
+
+    composable(Screen.KugouSettings.route) {
+        KugouSettings()
     }
     composable(Screen.SourceManagement.route) {
         com.ljyh.mei.ui.screen.source.SourceManagementScreen()
@@ -523,6 +528,7 @@ fun navigationEntry(
         path == Screen.EqualizerSettings.route -> EqualizerSettings()
         path == Screen.DownloadSettings.route -> DownloadSetting(scrollBehavior)
         path == Screen.StorageManagement.route -> StorageManagementScreen()
+        path == Screen.KugouSettings.route -> KugouSettings()
         path == Screen.SourceManagement.route -> com.ljyh.mei.ui.screen.source.SourceManagementScreen()
         path == Screen.SourceMarket.route -> com.ljyh.mei.ui.screen.source.SourceManagementScreen(market = true)
         path.startsWith("${Screen.SourcePluginSettings.route}/") -> {

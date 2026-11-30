@@ -10,6 +10,12 @@ import com.ljyh.mei.source.api.PageRequest
 import com.ljyh.mei.source.api.PlaybackCapability
 import com.ljyh.mei.source.api.ProviderInstanceId
 import com.ljyh.mei.source.api.QualityCapability
+import com.ljyh.mei.source.api.FeedCapability
+import com.ljyh.mei.source.api.FeedKind
+import com.ljyh.mei.source.api.SourceFeedLayout
+import com.ljyh.mei.source.api.SourceFeedPage
+import com.ljyh.mei.source.api.SourceFeedSection
+import com.ljyh.mei.source.api.SourceItem
 import com.ljyh.mei.source.api.SourceAlbum
 import com.ljyh.mei.source.api.SourceArtist
 import com.ljyh.mei.source.api.SourceCapability
@@ -35,7 +41,8 @@ import kotlinx.coroutines.withContext
 class KugouProvider(
     private val context: Context,
     val variant: ApiVariant,
-) : MusicProvider, CatalogCapability, PlaybackCapability, LyricsCapability, QualityCapability {
+) : MusicProvider, CatalogCapability, PlaybackCapability, LyricsCapability, QualityCapability,
+    FeedCapability {
 
     override val id: String = if (variant == ApiVariant.LITE) "kugou_lite" else "kugou"
     override val instanceId: ProviderInstanceId = ProviderInstanceId("$id:default")
@@ -46,7 +53,9 @@ class KugouProvider(
         SourceCapability.TRACK,
         SourceCapability.PLAYBACK,
         SourceCapability.LYRICS,
+        SourceCapability.FEED,
     )
+    override val feedKinds: Set<FeedKind> = setOf(FeedKind.HOME, FeedKind.DISCOVER)
     override val status: SourceStatus get() = SourceStatus.READY
 
     private val session = KugouSession(context, variant)
@@ -120,6 +129,37 @@ class KugouProvider(
             null
         } catch (_: Exception) {
             null
+        }
+    }
+
+    override suspend fun getFeed(
+        kind: FeedKind,
+        categoryId: String?,
+        page: PageRequest,
+    ): SourceFeedPage = withContext(Dispatchers.IO) {
+        try {
+            val feedSongs = when (kind) {
+                FeedKind.HOME -> client().daily()
+                FeedKind.DISCOVER -> client().recommend(categoryId?.toIntOrNull()?.coerceIn(1, 5) ?: 1)
+            }
+            feedSongs.forEach {
+                this.songs[it.hash] = it
+                this.songs[it.refValue()] = it
+            }
+            val section = SourceFeedSection(
+                id = "kugou_${kind.operation}",
+                title = if (kind == FeedKind.HOME) "每日推荐" else "发现推荐",
+                layout = SourceFeedLayout.TRACKS,
+                items = feedSongs.map { SourceItem.TrackItem(it.toTrack()) },
+            )
+            SourceFeedPage(sections = listOf(section))
+        } catch (e: KugouServiceOfflineException) {
+            endpoint = null
+            throw SourceException(SourceErrorCode.UNAVAILABLE, e.message.orEmpty(), outcomeUnknown = true)
+        } catch (e: SourceException) {
+            throw e
+        } catch (e: Exception) {
+            throw SourceException(SourceErrorCode.NETWORK, e.message?.take(160) ?: "获取推荐失败")
         }
     }
 

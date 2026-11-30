@@ -56,9 +56,10 @@ MeiloX 主进程
 
 1. 构建安装后，在「音源管理 / 搜索」的来源选择里会出现「酷狗音乐」和「酷狗音乐概念版」。
 2. 选择其一作为搜索来源；搜索结果可播放、可取歌词。
-3. 账号登录目前按酷音客户端协议通过 `KugouClient` 封装（`qrKey`/`qrCreate`/`qrCheck`、
-   `loginCellphone`、`userPlaylists` 等）。两个平台各自保存会话到
-   `kugou_session_v1_LITE` / `kugou_session_v1_STANDARD`。
+3. 在「设置 → 酷狗音乐 API」中可切换平台、查看 API 服务状态、手动重启服务，
+   并二维码 / 手机号登录。两个平台各自保存会话到
+   `kugou_session_v1_LITE` / `kugou_session_v1_STANDARD`，token 不互通。
+4. 首页（每日推荐）与发现页（推荐卡片）已实现 `FeedCapability`，选择酷狗后不再提示「此音源暂不支持这项功能」。
 
 ## 构建与验证
 
@@ -78,7 +79,9 @@ MeiloX 主进程
 ## 限制
 
 - 仅支持 **arm64-v8a** 且 **4KB 内存页**设备；16KB 页设备会拒绝启动（Node-mobile 预编译限制）。
-- Node 运行时无 stop/restart API；服务异常只能结束独立进程后由客户端重绑恢复。
+- Node 运行时（预编译 native）无法在**同一进程内** stop/restart；但提供受控重启：
+  `EmbeddedApi.restart()` 解绑并结束 `:kugou*` 独立进程再重新绑定，得到全新 Node 实例。
+  设置页「酷狗音乐 API → 重启 API 服务」即调用它。
 - 首次启动需要解压约 1565 个条目，冷启动约数秒。
 - 标准版 bundle 的 SHA-256 是在上述确定性打包流程下生成的；若重新打 zip（时间戳/权限/顺序不同）必须同步更新
   `ApiVariant.STANDARD.bundleSha256`。

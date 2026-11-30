@@ -37,6 +37,7 @@ sealed class Screen(val route:String) {
     data object EqualizerSettings:Screen("setting/equalizer")
     data object DownloadSettings:Screen("setting/download")
     data object StorageManagement:Screen("setting/storage")
+    data object KugouSettings:Screen("setting/kugou")
     data object SourceManagement:Screen("setting/sources")
     data object SourceMarket:Screen("setting/sources/market")
     data object SourcePluginSettings:Screen("setting/sources/plugin")
