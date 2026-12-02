@@ -5,8 +5,10 @@ import androidx.media3.common.Player
 import com.ljyh.mei.constants.FlymeStatusBarLyricsEnabledKey
 import com.ljyh.mei.data.model.MediaMetadata
 import com.ljyh.mei.data.model.metadata
+import com.ljyh.mei.source.api.TrackRefCodec
 import com.ljyh.mei.utils.dataStore
 import com.ljyh.mei.utils.lyric.LyricManager
+import com.ljyh.mei.utils.lyric.lyricStorageKey
 import io.github.proify.lyricon.lyric.model.Song
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -85,8 +87,8 @@ internal class FlymeStatusBarLyricsPublisher(
 
     private fun syncLyrics() {
         song = metadata?.takeIf {
-            player.currentMediaItem?.mediaId == it.id.toString() &&
-                lyricManager.songId == it.id.toString()
+            player.currentMediaItem?.mediaId == TrackRefCodec.mediaId(it.trackRef) &&
+                lyricManager.songId == it.lyricStorageKey()
         }?.toSystemLyricSong(lyricManager.lyricData.value)
         restartUpdates()
     }

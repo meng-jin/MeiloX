@@ -102,12 +102,11 @@ class KugouProvider(
         val song = songs[ref.trackId] ?: songFromRef(ref)
             ?: throw SourceException(SourceErrorCode.NOT_FOUND, "未找到该曲目的酷狗标识")
         try {
-            val quality = if (requestedQuality.isBlank()) "320" else requestedQuality
-            val url = client().streamUrl(song, quality)
+            val stream = client().streamUrl(song, requestedQuality)
             AudioResource(
-                uri = url,
-                quality = quality,
-                mimeType = "audio/mpeg",
+                uri = stream.url,
+                quality = stream.quality.canonicalValue,
+                mimeType = mimeTypeFor(stream.url, stream.quality),
                 cachePolicy = com.ljyh.mei.source.api.CachePolicy.NO_STORE,
             )
         } catch (e: KugouServiceOfflineException) {
@@ -123,7 +122,7 @@ class KugouProvider(
     override suspend fun getLyrics(ref: TrackRef): SourceLyrics? = withContext(Dispatchers.IO) {
         val song = songs[ref.trackId] ?: songFromRef(ref) ?: return@withContext null
         try {
-            client().lyrics(song)?.let { SourceLyrics(it) }
+            client().lyrics(song)
         } catch (e: KugouServiceOfflineException) {
             endpoint = null
             null
@@ -164,7 +163,19 @@ class KugouProvider(
     }
 
     override suspend fun availableQualities(ref: TrackRef): List<String> =
-        KugouQuality.entries.map { it.apiValue }
+        KugouQuality.entries.map { it.canonicalValue }
+
+    private fun mimeTypeFor(url: String, quality: KugouQuality): String? {
+        val path = url.substringBefore('?').lowercase()
+        return when {
+            path.endsWith(".flac") -> "audio/flac"
+            path.endsWith(".mp3") -> "audio/mpeg"
+            path.endsWith(".m4a") || path.endsWith(".mp4") -> "audio/mp4"
+            path.endsWith(".ogg") -> "audio/ogg"
+            quality == KugouQuality.LOSSLESS || quality == KugouQuality.HIRES -> "audio/flac"
+            else -> "audio/mpeg"
+        }
+    }
 
     private fun KugouSong.toTrack(): Track = Track(
         ref = TrackRef(id, refValue()),

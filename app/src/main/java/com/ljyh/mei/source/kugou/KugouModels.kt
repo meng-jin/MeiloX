@@ -27,14 +27,42 @@ data class KugouUser(val userId: Long, val nickname: String)
 /** 二维码登录状态：0 过期 / 1 待扫 / 2 待确认 / 4 成功。 */
 data class QrState(val status: Int, val message: String)
 
-enum class KugouQuality(val apiValue: String, val label: String) {
-    STANDARD("128", "标准"),
-    HIGH("320", "高品"),
-    LOSSLESS("flac", "无损"),
-    HIRES("high", "高阶无损");
+/** 已解析的酷狗音频直链及其实际生效音质（API 原始值）。 */
+data class KugouStream(
+    val url: String,
+    val apiQuality: String,
+) {
+    val quality: KugouQuality get() = KugouQuality.from(apiQuality)
+}
+
+enum class KugouQuality(
+    val apiValue: String,
+    val canonicalValue: String,
+    val label: String,
+) {
+    STANDARD("128", "standard", "标准"),
+    HIGH("320", "exhigh", "高品"),
+    LOSSLESS("flac", "lossless", "无损"),
+    HIRES("high", "hires", "高阶无损");
 
     companion object {
-        fun from(value: String): KugouQuality = entries.firstOrNull { it.apiValue == value } ?: HIGH
+        fun from(value: String): KugouQuality = when (value.trim().lowercase()) {
+            "128", "128k", "standard" -> STANDARD
+            "320", "320k", "higher", "exhigh" -> HIGH
+            "flac", "lossless" -> LOSSLESS
+            "high", "hires", "flac24bit", "jyeffect", "sky", "jymaster", "dolby" -> HIRES
+            else -> HIGH
+        }
+
+        /** 将 MeiloX 或酷狗音质标识映射为按优先级降级的酷狗 API 音质序列。 */
+        fun fallbackChain(requestedQuality: String): List<String> = when (requestedQuality.trim().lowercase()) {
+            "128", "128k", "standard" -> listOf(STANDARD.apiValue)
+            "320", "320k", "higher", "exhigh", "" -> listOf(HIGH.apiValue, STANDARD.apiValue)
+            "flac", "lossless" -> listOf(LOSSLESS.apiValue, HIGH.apiValue, STANDARD.apiValue)
+            "high", "hires", "flac24bit", "jyeffect", "sky", "jymaster", "dolby" ->
+                listOf(HIRES.apiValue, LOSSLESS.apiValue, HIGH.apiValue, STANDARD.apiValue)
+            else -> listOf(HIGH.apiValue, STANDARD.apiValue)
+        }
     }
 }
 

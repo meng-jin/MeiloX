@@ -1,5 +1,6 @@
 package com.ljyh.mei.source.kugou
 
+import com.ljyh.mei.source.api.SourceLyrics
 import dev.lanmusic.app.embedded.KugouLog
 import dev.lanmusic.app.embedded.LocalEndpoint
 import org.json.JSONArray
@@ -8,6 +9,8 @@ import java.io.BufferedInputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.util.Base64
+import java.util.Locale
 
 /**
  * 面向澜音内嵌 KuGouMusicApi 的客户端：请求发往 http://127.0.0.1:port，
@@ -240,15 +243,16 @@ class KugouClient(
 
     // ---------- 取流（与澜音官方同款授权链） ----------
 
-    /** 所选音质取不到时依次降级到 320 / 128；服务掉线不降级，交给仓库层重连。 */
-    fun streamUrl(song: KugouSong, quality: String): String {
-        KugouLog.i("STREAM", "开始取流 " + song.title + " hash=" + song.hash + " q=" + quality)
+    /** 所选音质取不到时按档位依次降级；服务掉线不降级，交给仓库层重连。 */
+    fun streamUrl(song: KugouSong, quality: String): KugouStream {
+        val candidates = KugouQuality.fallbackChain(quality)
+        KugouLog.i("STREAM", "开始取流 " + song.title + " hash=" + song.hash + " req=" + quality + " chain=" + candidates)
         var lastError = ""
-        for (q in listOf(quality, "320", "128").distinct()) {
+        for (q in candidates) {
             try {
                 val url = streamUrlOnce(song, q)
                 KugouLog.i("STREAM", "取流成功 q=" + q + " → " + KugouLog.sanitize(url.take(120)))
-                return url
+                return KugouStream(url = url, apiQuality = q)
             } catch (e: KugouServiceOfflineException) {
                 KugouLog.w("STREAM", "服务掉线，交由仓库层重连")
                 throw e
@@ -507,8 +511,11 @@ class KugouClient(
         )
     }
 
-    /** 在线歌词：先搜 candidate(id/accesskey)，再取 LRC；随后从 KRC 里合并翻译行。 */
-    fun lyrics(song: KugouSong): String? {
+    /**
+     * 在线歌词：先搜 candidate(id/accesskey)，优先直接解析同一份 KRC 得到严格对齐的主歌词与独立译文，
+     * 避免 LRC 与 KRC 行数不一致导致译文错位/延迟；KRC 不可用时再回退纯 LRC。
+     */
+    fun lyrics(song: KugouSong): SourceLyrics? {
         val list = request("/search/lyric", mapOf(
             "hash" to song.hash,
             "album_audio_id" to song.albumAudioId.toString(),
@@ -521,6 +528,16 @@ class KugouClient(
         val id = str(first, "id")
         val accesskey = str(first, "accesskey")
         if (id.isBlank() || accesskey.isBlank()) return null
+
+        val krcLyrics = runCatching {
+            val krcResp = request("/lyric", mapOf(
+                "id" to id, "accesskey" to accesskey, "fmt" to "krc", "decode" to "1",
+            ))
+            val krc = str(krcResp, "decodeContent")
+            if (krc.isBlank()) null else parseKrcLyrics(krc)
+        }.getOrNull()
+        if (krcLyrics != null) return krcLyrics
+
         val lyric = request("/lyric", mapOf(
             "id" to id, "accesskey" to accesskey, "fmt" to "lrc", "decode" to "1",
         ))
@@ -531,59 +548,109 @@ class KugouClient(
                 val base64 = str(lyric, "content")
                 if (base64.isBlank()) return null
                 runCatching {
-                    String(android.util.Base64.decode(base64, android.util.Base64.DEFAULT), Charsets.UTF_8)
+                    String(Base64.getMimeDecoder().decode(base64), Charsets.UTF_8)
                 }.getOrNull() ?: return null
             }
         }
-        // 翻译歌词藏在 KRC 的 [language:base64(JSON)] 里，按行与主歌词对齐
-        return runCatching { mergeKrcTranslation(lrc, id, accesskey) }.getOrDefault(lrc)
+        return lrc.takeIf { it.isNotBlank() }?.let { SourceLyrics(text = it, translation = null) }
     }
 
-    private val LRC_TIMED_LINE = Regex("""^\s*\[\d{1,3}:\d{1,2}""")
-    private val KRC_LANGUAGE = Regex("""\[language:([^\]]+)\]""")
-    private val INLINE_TRANSLATION_SEPARATOR = "\u2009"
+    companion object {
+        private val KRC_TIMED_LINE = Regex("""^\s*\[(\d+),(\d+)\](.*)$""")
+        private val KRC_WORD_TAG = Regex("""<\d+,\d+,\d+>""")
+        private val KRC_OFFSET = Regex("""^\s*\[offset:([+-]?\d+)\]\s*$""", setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE))
+        private val KRC_LANGUAGE = Regex("""\[language:([^\]]+)\]""")
 
-    /** 把 KRC 的翻译行用内联分隔符接到 LRC 每行末尾，供 LyricsParser 识别为译文。 */
-    private fun mergeKrcTranslation(lrc: String, id: String, accesskey: String): String {
-        val krcResp = request("/lyric", mapOf(
-            "id" to id, "accesskey" to accesskey, "fmt" to "krc", "decode" to "1",
-        ))
-        val krc = str(krcResp, "decodeContent")
-        if (krc.isBlank()) return lrc
-        val encoded = KRC_LANGUAGE.find(krc)?.groupValues?.get(1) ?: return lrc
-        val json = String(
-            android.util.Base64.decode(encoded, android.util.Base64.DEFAULT), Charsets.UTF_8
-        )
-        val blocks = org.json.JSONObject(json).optJSONArray("content") ?: return lrc
-        // KRC 的 content 可能同时含「罗马音」与「中文翻译」多个块：
-        // 中文翻译块 type=1 / language=0 且含大量汉字；罗马音块几乎全是拉丁字母。
-        // 只挑汉字最多的块，若一个汉字都没有则干脆不合并，避免把罗马音当译文显示。
-        val candidates = mutableListOf<Pair<List<String>, Int>>()
-        for (i in 0 until blocks.length()) {
-            val block = blocks.optJSONObject(i) ?: continue
-            val rows = block.optJSONArray("lyricContent") ?: continue
-            val parts = (0 until rows.length()).map { j ->
-                rows.optJSONArray(j)?.optString(0).orEmpty()
+        /**
+         * 直接从单份解码后的 KRC 提取主歌词与翻译歌词，返回独立的 [SourceLyrics]：
+         * KRC 的 `[language:...]` `lyricContent` 与同一 KRC 的 `[startMs,durationMs]` 行严格按索引 1:1 对应，
+         * 因此不会出现 LRC/KRC 混用时的错行与延迟，也不会把译文拼进原文文本中。
+         */
+        internal fun parseKrcLyrics(krc: String): SourceLyrics? {
+            val offsetHeader = KRC_OFFSET.find(krc)?.groupValues?.get(1)?.let { "[offset:$it]" }
+            val translations = extractKrcTranslations(krc)
+
+            val mainLines = ArrayList<String>()
+            val transLines = ArrayList<String>()
+            if (offsetHeader != null) {
+                mainLines += offsetHeader
+                if (translations != null) transLines += offsetHeader
             }
-            if (parts.all(String::isBlank)) continue
-            val han = parts.sumOf { text -> text.count { it in '\u4e00'..'\u9fff' } }
-            val official = block.optInt("type", -1) == 1 && block.optInt("language", -1) == 0
-            candidates += parts to (han + if (official) 1_000_000 else 0)
+
+            var lineIndex = 0
+            var hasNonBlankMain = false
+            var hasNonBlankTrans = false
+            for (rawLine in krc.lineSequence()) {
+                val match = KRC_TIMED_LINE.matchEntire(rawLine) ?: continue
+                val startMs = match.groupValues[1].toLongOrNull() ?: continue
+                val body = match.groupValues[3]
+                val mainText = KRC_WORD_TAG.replace(body, "").trim()
+                val ts = formatLrcTimestamp(startMs)
+
+                val transText = translations?.getOrNull(lineIndex)
+                    ?.trim()
+                    ?.takeUnless { it.startsWith("TME享有") || it.contains("著作权") }
+                    .orEmpty()
+                lineIndex++
+
+                if (mainText.isNotEmpty()) {
+                    hasNonBlankMain = true
+                    mainLines += "[$ts]$mainText"
+                    if (translations != null) {
+                        if (transText.isNotEmpty()) hasNonBlankTrans = true
+                        // 即使当前行无译文也保留空时间戳，防止 LRCParser 把下一行译文吸附到当前行。
+                        transLines += "[$ts]$transText"
+                    }
+                }
+            }
+
+            if (!hasNonBlankMain) return null
+            return SourceLyrics(
+                text = mainLines.joinToString("\n"),
+                translation = if (hasNonBlankTrans) transLines.joinToString("\n") else null,
+            )
         }
-        // 只接受含汉字的块（中文翻译），纯拉丁字母的是罗马音，直接丢弃
-        val translations = candidates
-            .filter { (parts, _) -> parts.any { text -> text.any { ch -> ch in '\u4e00'..'\u9fff' } } }
-            .maxByOrNull { it.second }?.first ?: return lrc
-        var index = 0
-        return lrc.lineSequence().map { line ->
-            if (!LRC_TIMED_LINE.containsMatchIn(line)) return@map line
-            val translation = translations.getOrNull(index)?.trim().orEmpty()
-            index++
-            val clean = translation
-                .takeUnless { it.startsWith("TME享有") || it.contains("著作权") }
-                .orEmpty()
-            if (clean.isEmpty()) line else line + INLINE_TRANSLATION_SEPARATOR + clean
-        }.joinToString("\n")
+
+        private fun extractKrcTranslations(krc: String): List<String>? {
+            val encoded = KRC_LANGUAGE.find(krc)?.groupValues?.get(1) ?: return null
+            val json = runCatching {
+                String(Base64.getMimeDecoder().decode(encoded), Charsets.UTF_8)
+            }.getOrNull() ?: return null
+            val blocks = runCatching { JSONObject(json).optJSONArray("content") }.getOrNull() ?: return null
+
+            // KRC 的 content 可能同时含「罗马音」(type=0) 与「中文翻译」(type=1 / language=0) 多个块：
+            // 优先选择 type=1 且含汉字最多的块，纯拉丁字母的罗马音块直接丢弃。
+            val candidates = mutableListOf<Pair<List<String>, Int>>()
+            for (i in 0 until blocks.length()) {
+                val block = blocks.optJSONObject(i) ?: continue
+                val rows = block.optJSONArray("lyricContent") ?: continue
+                val parts = (0 until rows.length()).map { j ->
+                    val row = rows.optJSONArray(j)
+                    if (row == null) "" else buildString {
+                        for (k in 0 until row.length()) {
+                            append(row.optString(k))
+                        }
+                    }
+                }
+                if (parts.all(String::isBlank)) continue
+                val han = parts.sumOf { text -> text.count { it in '\u4e00'..'\u9fff' } }
+                val isTranslationType = block.optInt("type", -1) == 1
+                val isChinese = block.optInt("language", -1) == 0
+                val score = han + (if (isTranslationType) 1_000_000 else 0) + (if (isChinese) 100_000 else 0)
+                candidates += parts to score
+            }
+            return candidates
+                .filter { (parts, _) -> parts.any { text -> text.any { ch -> ch in '\u4e00'..'\u9fff' } } }
+                .maxByOrNull { it.second }?.first
+        }
+
+        private fun formatLrcTimestamp(timeMs: Long): String {
+            val clamped = timeMs.coerceAtLeast(0L)
+            val minutes = clamped / 60_000L
+            val seconds = (clamped / 1_000L) % 60L
+            val millis = clamped % 1_000L
+            return String.format(Locale.ROOT, "%02d:%02d.%03d", minutes, seconds, millis)
+        }
     }
 
     private fun playlistOf(o: JSONObject): KugouPlaylist? {

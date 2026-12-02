@@ -1,6 +1,7 @@
 package com.ljyh.mei.playback
 
 import com.ljyh.mei.data.model.MediaMetadata
+import com.ljyh.mei.source.api.TrackRefCodec
 import com.ljyh.mei.ui.model.LyricData
 import com.ljyh.mei.ui.model.LyricSource
 import com.mocharealm.accompanist.lyrics.core.model.karaoke.KaraokeAlignment
@@ -54,7 +55,7 @@ internal fun MediaMetadata.toSystemLyricSong(data: LyricData?): Song {
         )
     }
     return Song(
-        id = id.toString(),
+        id = TrackRefCodec.mediaId(trackRef),
         name = title,
         artist = artists.joinToString(" / ") { it.name },
         duration = duration.coerceAtLeast(0L),
