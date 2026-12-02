@@ -3,7 +3,7 @@ name: Build MeiloX with built-in KuGouMusicApi
 on:
   workflow_dispatch:
   push:
-    branches: [ main, master ]
+    branches: [ main, master, feat/kugou-builtin ]
     paths:
       - '.github/workflows/build-kugou-apk.yml'
       - 'app/**'
