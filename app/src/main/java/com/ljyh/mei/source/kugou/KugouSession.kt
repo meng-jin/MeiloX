@@ -26,6 +26,7 @@ class KugouSession(context: Context, private val variant: ApiVariant = ApiVarian
     val loggedIn: Boolean
         get() = cookie.contains("token=") && cookie.contains("userid=")
 
+    @Synchronized
     fun mergeSetCookies(values: List<String>) {
         if (values.isEmpty()) return
         val map = LinkedHashMap<String, String>()

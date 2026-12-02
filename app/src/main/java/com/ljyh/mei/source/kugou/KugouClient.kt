@@ -7,6 +7,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.net.HttpURLConnection
+import java.net.Proxy
 import java.net.URL
 import java.net.URLEncoder
 import java.util.Base64
@@ -36,7 +37,7 @@ class KugouClient(
         val args = all.entries.filter { it.key != "_t" }
             .joinToString("&") { it.key + "=" + KugouLog.sanitize(it.value.orEmpty()) }
         KugouLog.d("HTTP", "→ GET " + path + (if (args.isBlank()) "" else " ? " + args))
-        val conn = (URL(sb.toString()).openConnection() as HttpURLConnection).apply {
+        val conn = (URL(sb.toString()).openConnection(Proxy.NO_PROXY) as HttpURLConnection).apply {
             requestMethod = "GET"
             connectTimeout = 15000
             readTimeout = 25000
@@ -106,7 +107,10 @@ class KugouClient(
         if (s == 4) {
             val token = str(d, "token")
             val userid = str(d, "userid")
-            if (token.isNotBlank() && userid.isNotBlank()) session.mergeSetCookies(listOf("token=$token", "userid=$userid"))
+            if (token.isNotBlank() && userid.isNotBlank()) {
+                session.mergeSetCookies(listOf("token=$token", "userid=$userid"))
+                runCatching { userDetail() }
+            }
         }
         val message = str(d, "message", "msg").ifBlank {
             when (s) {

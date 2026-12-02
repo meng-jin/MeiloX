@@ -28,9 +28,9 @@ import com.ljyh.mei.source.api.Track
 import com.ljyh.mei.source.api.TrackRef
 import dev.lanmusic.app.embedded.ApiVariant
 import dev.lanmusic.app.embedded.EmbeddedApi
-import dev.lanmusic.app.embedded.LocalEndpoint
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.util.Collections
 
 /**
  * 内置 KuGouMusicApi 的原生音源。
@@ -59,20 +59,16 @@ class KugouProvider(
     override val status: SourceStatus get() = SourceStatus.READY
 
     private val session = KugouSession(context, variant)
-    @Volatile private var endpoint: LocalEndpoint? = null
 
     /** 搜索结果缓存：trackId 自描述，无需后端即可恢复取流所需三元组。 */
-    private val songs = object : LinkedHashMap<String, KugouSong>(64, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, KugouSong>?): Boolean = size > 512
-    }
+    private val songs: MutableMap<String, KugouSong> = Collections.synchronizedMap(
+        object : LinkedHashMap<String, KugouSong>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, KugouSong>?): Boolean = size > 512
+        },
+    )
 
     private suspend fun client(): KugouClient = withContext(Dispatchers.IO) {
-        var current = endpoint
-        if (current == null) {
-            current = EmbeddedApi.endpoint(context, variant)
-            endpoint = current
-        }
-        KugouClient(current, session)
+        KugouClient(EmbeddedApi.endpoint(context, variant), session)
     }
 
     override suspend fun search(query: String, page: PageRequest): SourcePage<Track> = withContext(Dispatchers.IO) {
@@ -85,7 +81,6 @@ class KugouProvider(
             }
             SourcePage(result.map { it.toTrack() }, hasMore = result.size >= page.limit)
         } catch (e: KugouServiceOfflineException) {
-            endpoint = null
             throw SourceException(SourceErrorCode.UNAVAILABLE, e.message.orEmpty(), outcomeUnknown = true)
         } catch (e: SourceException) {
             throw e
@@ -110,7 +105,6 @@ class KugouProvider(
                 cachePolicy = com.ljyh.mei.source.api.CachePolicy.NO_STORE,
             )
         } catch (e: KugouServiceOfflineException) {
-            endpoint = null
             throw SourceException(SourceErrorCode.UNAVAILABLE, e.message.orEmpty(), outcomeUnknown = true)
         } catch (e: SourceException) {
             throw e
@@ -123,8 +117,7 @@ class KugouProvider(
         val song = songs[ref.trackId] ?: songFromRef(ref) ?: return@withContext null
         try {
             client().lyrics(song)
-        } catch (e: KugouServiceOfflineException) {
-            endpoint = null
+        } catch (_: KugouServiceOfflineException) {
             null
         } catch (_: Exception) {
             null
@@ -153,7 +146,6 @@ class KugouProvider(
             )
             SourceFeedPage(sections = listOf(section))
         } catch (e: KugouServiceOfflineException) {
-            endpoint = null
             throw SourceException(SourceErrorCode.UNAVAILABLE, e.message.orEmpty(), outcomeUnknown = true)
         } catch (e: SourceException) {
             throw e

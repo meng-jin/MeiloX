@@ -60,8 +60,8 @@ internal fun KugouSettings() {
     var qrTicket by remember { mutableStateOf<KugouQrTicket?>(null) }
     var qrMessage by remember { mutableStateOf("等待扫描") }
     var showPhoneDialog by rememberSaveable { mutableStateOf(false) }
-    var mobile by rememberSaveable { mutableStateOf("") }
-    var smsCode by rememberSaveable { mutableStateOf("") }
+    var mobile by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue()) }
+    var smsCode by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue()) }
 
     suspend fun refresh() {
         status = EmbeddedApi.status(context, variant)
@@ -132,13 +132,19 @@ internal fun KugouSettings() {
                     title = "重启 API 服务",
                     detail = if (busy) "正在重启…" else null,
                     onClick = {
-                        scope.launch {
-                            busy = true
-                            message = "正在重启内置 API…"
-                            EmbeddedApi.restart(context, variant)
-                            refresh()
-                            busy = false
-                            message = "API 服务已重启"
+                        if (!busy) {
+                            scope.launch {
+                                busy = true
+                                message = "正在重启内置 API…"
+                                val restarted = EmbeddedApi.restart(context, variant)
+                                refresh()
+                                busy = false
+                                message = if (restarted.state == RuntimeState.RUNNING) {
+                                    "API 服务已重启"
+                                } else {
+                                    "API 服务重启失败，请重试"
+                                }
+                            }
                         }
                     },
                 )
@@ -217,20 +223,20 @@ internal fun KugouSettings() {
         title = "手机号登录",
         buttons = listOf(
             GlasmioAlertButtonSpec("取消", role = GlasmioAlertButtonRole.Cancel, onClick = { showPhoneDialog = false }),
-            GlasmioAlertButtonSpec("发送验证码", enabled = mobile.length == 11, onClick = {
+            GlasmioAlertButtonSpec("发送验证码", enabled = mobile.text.length == 11, onClick = {
                 scope.launch {
                     try {
-                        KugouAuth.requestCode(context, variant, mobile)
+                        KugouAuth.requestCode(context, variant, mobile.text)
                         Toast.makeText(context, "验证码已发送", Toast.LENGTH_SHORT).show()
                     } catch (e: Exception) {
                         Toast.makeText(context, "发送失败：${e.message?.take(40).orEmpty()}", Toast.LENGTH_SHORT).show()
                     }
                 }
             }),
-            GlasmioAlertButtonSpec("登录", enabled = mobile.length == 11 && smsCode.isNotBlank(), onClick = {
+            GlasmioAlertButtonSpec("登录", enabled = mobile.text.length == 11 && smsCode.text.isNotBlank(), onClick = {
                 scope.launch {
                     try {
-                        val user = KugouAuth.loginByPhone(context, variant, mobile, smsCode)
+                        val user = KugouAuth.loginByPhone(context, variant, mobile.text, smsCode.text)
                         showPhoneDialog = false
                         message = "登录成功：${user.nickname}"
                         refresh()
@@ -243,13 +249,15 @@ internal fun KugouSettings() {
     ) {
         GlasmioAlertFieldGroup {
             GlasmioAlertTextField(
-                value = TextFieldValue(mobile),
-                onValueChange = { if (it.text.length <= 11 && it.text.all(Char::isDigit)) mobile = it.text },
+                value = mobile,
+                onValueChange = { if (it.text.length <= 11 && it.text.all(Char::isDigit)) mobile = it },
+                placeholder = "手机号",
                 keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.Number),
             )
             GlasmioAlertTextField(
-                value = TextFieldValue(smsCode),
-                onValueChange = { if (it.text.length <= 8) smsCode = it.text },
+                value = smsCode,
+                onValueChange = { if (it.text.length <= 8) smsCode = it },
+                placeholder = "验证码",
             )
         }
     }

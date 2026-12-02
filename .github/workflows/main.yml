@@ -23,11 +23,13 @@ jobs:
     steps:
       - uses: actions/checkout@v3
 
-      - name: Checkout latest Glasmio source
+      - name: Checkout pinned Glasmio source
         uses: actions/checkout@v4
         with:
           repository: NEORUAA/Glasmio
+          ref: 7a2ef85c3f4db7b82a138d480dbe0525af8a98da
           path: .glasmio-ci
+          fetch-depth: 1
           persist-credentials: false
 
       - name: Place Glasmio beside the app checkout
