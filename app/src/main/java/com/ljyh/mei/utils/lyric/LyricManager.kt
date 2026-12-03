@@ -1009,7 +1009,7 @@ internal fun buildCacheInfo(
         }
 
         LyricSource.Provider -> sources.filterIsInstance<LyricSourceData.Provider>().firstOrNull()?.lyric?.let {
-            Triple(it.text, it.translation, "LRC")
+            Triple(it.text, it.translation, if (lyricData.isVerbatim) "YRC" else "LRC")
         } ?: Triple(null, null, "LRC")
         else -> Triple(null, null, "LRC")
     }
@@ -1052,6 +1052,12 @@ internal fun MediaMetadata.lyricStorageKey(): String =
     else TrackRefCodec.storageKey(trackRef)
 
 internal fun SourceLyrics.toProviderLyricData(): LyricData {
+    if (YRCParser.canParse(text)) {
+        val verbatim = YRCParser.parse(text, translation)
+        if (verbatim.lines.isNotEmpty()) {
+            return LyricData(isVerbatim = true, source = LyricSource.Provider, lyricLine = verbatim)
+        }
+    }
     val parsed = LRCParser.parse(text, translation)
     return if (parsed.lines.isEmpty()) createDefaultLyricData("没有歌词")
         else LyricData(source = LyricSource.Provider, lyricLine = parsed)

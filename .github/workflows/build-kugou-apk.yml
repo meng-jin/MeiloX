@@ -56,25 +56,62 @@ jobs:
           fi
           printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
 
-      - name: Build debug APK
+      - name: Build release APK
         run: |
-          ./gradlew :app:assembleDebug --no-daemon \
+          ./gradlew :app:assembleRelease --no-daemon \
             -Pglasmio.source=true \
             -Pglasmio.sourceDir="$GITHUB_WORKSPACE/Glasmio"
 
+      - name: Sign release APK
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+          ALIAS: ${{ secrets.ALIAS }}
+          KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          UNSIGNED=app/build/outputs/apk/release/app-release-unsigned.apk
+          ALIGNED=app/build/outputs/apk/release/app-release-aligned.apk
+          SIGNED=app/build/outputs/apk/release/app-release-signed.apk
+          BUILD_TOOLS="$ANDROID_HOME/build-tools/37.0.0"
+
+          "$BUILD_TOOLS/zipalign" -p -f 4 "$UNSIGNED" "$ALIGNED"
+
+          if [ -n "$SIGNING_KEY" ] && [ -n "$ALIAS" ] && [ -n "$KEY_STORE_PASSWORD" ]; then
+            echo "$SIGNING_KEY" | base64 -d > release.jks
+            "$BUILD_TOOLS/apksigner" sign \
+              --ks release.jks \
+              --ks-key-alias "$ALIAS" \
+              --ks-pass "pass:$KEY_STORE_PASSWORD" \
+              --key-pass "pass:${KEY_PASSWORD:-$KEY_STORE_PASSWORD}" \
+              --out "$SIGNED" "$ALIGNED"
+            rm -f release.jks
+          else
+            keytool -genkeypair -v -keystore temp-release.jks -storetype PKCS12 \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -alias meilox -storepass android -keypass android \
+              -dname "CN=MeiloX, OU=Dev, O=MeiloX, L=CN, S=CN, C=CN"
+            "$BUILD_TOOLS/apksigner" sign \
+              --ks temp-release.jks \
+              --ks-key-alias meilox \
+              --ks-pass pass:android \
+              --key-pass pass:android \
+              --out "$SIGNED" "$ALIGNED"
+            rm -f temp-release.jks
+          fi
+
       - name: Verify built-in Kugou assets
         run: |
-          APK=app/build/outputs/apk/debug/app-debug.apk
+          APK=app/build/outputs/apk/release/app-release-signed.apk
           unzip -l "$APK" | grep -q 'assets/kugou-api.zip'
           unzip -l "$APK" | grep -q 'assets/kugou-api-std.zip'
           unzip -l "$APK" | grep -q 'lib/arm64-v8a/libnode.so'
           unzip -l "$APK" | grep -q 'lib/arm64-v8a/libkugou_server.so'
-          echo "Built-in Kugou runtime verified inside APK."
+          echo "Built-in Kugou runtime verified inside release APK."
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: MeiloX-Kugou-${{ github.sha }}
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: MeiloX-Kugou-Release-${{ github.sha }}
+          path: app/build/outputs/apk/release/app-release-signed.apk
           if-no-files-found: error
           retention-days: 30

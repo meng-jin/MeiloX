@@ -70,7 +70,7 @@ private fun LyricData.displayPriority(): Int {
         LyricSource.AM -> 6
         LyricSource.NetEaseCloudMusic -> if (isVerbatim) 5 else 3
         LyricSource.QQMusic -> if (isVerbatim) 4 else 2
-        LyricSource.Provider -> 1
+        LyricSource.Provider -> if (isVerbatim) 4 else 1
         LyricSource.Empty, LyricSource.Loading -> 0
     }
 }
@@ -129,6 +129,22 @@ fun mergeLyrics(sources: List<LyricSourceData>, isPureMusic: Boolean = false): L
             )
         }
         // 有些情况下 QQ 有逐字但没有 trans（视为非完整逐字），上面判断要求 trans 存在
+    }
+
+    // 3) 第三方音源自带逐字歌词（如酷狗 KRC 转换的 YRC）
+    sources.filterIsInstance<LyricSourceData.Provider>().firstOrNull()?.lyric?.let { lyric ->
+        if (YRCParser.canParse(lyric.text)) {
+            val parsed = YRCParser.parse(lyric.text, lyric.translation)
+            if (parsed.lines.isNotEmpty()) {
+                Timber.tag("LyricUtils").d("Provider YRC")
+                return LyricData(
+                    isVerbatim = true,
+                    isPureMusic = isPureMusic,
+                    source = LyricSource.Provider,
+                    lyricLine = parsed,
+                )
+            }
+        }
     }
 
     // ===== 没有任何逐字歌词，按源优先回退 =====

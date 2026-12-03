@@ -12,6 +12,7 @@ import java.net.URL
 import java.net.URLEncoder
 import java.util.Base64
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 面向澜音内嵌 KuGouMusicApi 的客户端：请求发往 http://127.0.0.1:port，
@@ -247,20 +248,42 @@ class KugouClient(
 
     // ---------- 取流（与澜音官方同款授权链） ----------
 
-    /** 所选音质取不到时按档位依次降级；服务掉线不降级，交给仓库层重连。 */
+    /** 所选音质取不到时按档位依次降级；复用账号与歌曲授权，大幅降低切音质耗时。 */
     fun streamUrl(song: KugouSong, quality: String): KugouStream {
         val candidates = KugouQuality.fallbackChain(quality)
         KugouLog.i("STREAM", "开始取流 " + song.title + " hash=" + song.hash + " req=" + quality + " chain=" + candidates)
+        var (songAuth, openTime) = resolveSongAuth(song, forceRefresh = false)
+        var refreshedAuth = false
         var lastError = ""
         for (q in candidates) {
             try {
-                val url = streamUrlOnce(song, q)
+                val url = requestStreamUrl(song, q, songAuth, openTime)
                 KugouLog.i("STREAM", "取流成功 q=" + q + " → " + KugouLog.sanitize(url.take(120)))
                 return KugouStream(url = url, apiQuality = q)
             } catch (e: KugouServiceOfflineException) {
                 KugouLog.w("STREAM", "服务掉线，交由仓库层重连")
                 throw e
             } catch (e: Exception) {
+                // 若缓存的歌曲授权已过期，首次失败时强制刷新一次授权并重试当前档位。
+                if (!refreshedAuth) {
+                    refreshedAuth = true
+                    val refreshed = runCatching { resolveSongAuth(song, forceRefresh = true) }.getOrNull()
+                    if (refreshed != null) {
+                        songAuth = refreshed.first
+                        openTime = refreshed.second
+                        try {
+                            val retryUrl = requestStreamUrl(song, q, songAuth, openTime)
+                            KugouLog.i("STREAM", "刷新授权后取流成功 q=" + q + " → " + KugouLog.sanitize(retryUrl.take(120)))
+                            return KugouStream(url = retryUrl, apiQuality = q)
+                        } catch (offline: KugouServiceOfflineException) {
+                            throw offline
+                        } catch (retryErr: Exception) {
+                            lastError = retryErr.message.orEmpty().take(300)
+                            KugouLog.w("STREAM", "音质 " + q + " 重试失败：" + lastError)
+                            continue
+                        }
+                    }
+                }
                 lastError = e.message.orEmpty().take(300)
                 KugouLog.w("STREAM", "音质 " + q + " 取流失败：" + lastError)
             }
@@ -270,31 +293,63 @@ class KugouClient(
         })
     }
 
-    /**
-     * 澜音官方同款三步授权链。
-     * 不使用 /song/url/auth/merge：该模块的 async Promise executor 在上游失败时
-     * 会抛未捕获的 TypeError，Node 18 遇到未处理 rejection 会直接退出 :kugou 进程。
-     */
-    private fun streamUrlOnce(song: KugouSong, quality: String): String {
-        KugouLog.d("STREAM", "① /user/verify（音质 " + quality + "）")
+    private fun userAuthCacheKey(): String = "${endpoint.variant.name}:${session.cookie.hashCode()}"
+
+    private fun songAuthCacheKey(song: KugouSong): String =
+        "${userAuthCacheKey()}:${song.hash.lowercase()}:${song.albumAudioId}"
+
+    private fun resolveUserAuth(forceRefresh: Boolean): String {
+        val key = userAuthCacheKey()
+        val now = System.currentTimeMillis()
+        if (!forceRefresh) {
+            userAuthCache[key]?.takeIf { now < it.expiresAtMs }?.let { return it.value }
+        }
+        KugouLog.d("STREAM", "① /user/verify")
         val verified = request("/user/verify")
         val auth = str(data(verified), "auth").ifBlank { str(verified, "auth") }
             .ifBlank { throw KugouException("账号验证未返回 auth，请重新登录") }
         KugouLog.d("STREAM", "   auth 长度=" + auth.length)
+        if (userAuthCache.size > 32) userAuthCache.clear()
+        userAuthCache[key] = TimedCache(auth, now + USER_AUTH_TTL_MS)
+        return auth
+    }
 
+    private fun resolveSongAuth(song: KugouSong, forceRefresh: Boolean): Pair<String, String> {
+        val key = songAuthCacheKey(song)
+        val now = System.currentTimeMillis()
+        if (!forceRefresh) {
+            songAuthCache[key]?.takeIf { now < it.expiresAtMs }?.let { return it.value }
+        }
+        val auth = resolveUserAuth(forceRefresh)
         KugouLog.d("STREAM", "② /song/auth")
         val authorization = request("/song/auth", mapOf(
             "hash" to song.hash.lowercase(),
             "album_audio_id" to song.albumAudioId.toString(),
             "auth" to auth,
         ))
-        val (songAuth, openTime) = authorizationOf(authorization)
-        if (songAuth.isBlank() || openTime.isBlank()) {
+        val pair = authorizationOf(authorization)
+        if (pair.first.isBlank() || pair.second.isBlank()) {
+            if (!forceRefresh) return resolveSongAuth(song, forceRefresh = true)
             throw KugouException("歌曲授权失败：" + KugouLog.bodyPreview(authorization.toString()))
         }
         KugouLog.d("STREAM", "   songAuth / openTime 已取得")
+        if (songAuthCache.size > 128) songAuthCache.clear()
+        songAuthCache[key] = TimedCache(pair, now + SONG_AUTH_TTL_MS)
+        return pair
+    }
 
-        KugouLog.d("STREAM", "③ /song/url/auth")
+    /**
+     * 澜音官方同款第三步取直链。
+     * 不使用 /song/url/auth/merge：该模块的 async Promise executor 在上游失败时
+     * 会抛未捕获的 TypeError，Node 18 遇到未处理 rejection 会直接退出 :kugou 进程。
+     */
+    private fun requestStreamUrl(
+        song: KugouSong,
+        quality: String,
+        songAuth: String,
+        openTime: String,
+    ): String {
+        KugouLog.d("STREAM", "③ /song/url/auth（音质 " + quality + "）")
         val root = request("/song/url/auth", mapOf(
             "hash" to song.hash.lowercase(),
             "album_audio_id" to song.albumAudioId.toString(),
@@ -560,36 +615,47 @@ class KugouClient(
     }
 
     companion object {
+        private data class TimedCache<T>(val value: T, val expiresAtMs: Long)
+
+        private const val USER_AUTH_TTL_MS = 3 * 60_000L
+        private const val SONG_AUTH_TTL_MS = 90_000L
+        private val userAuthCache = ConcurrentHashMap<String, TimedCache<String>>()
+        private val songAuthCache = ConcurrentHashMap<String, TimedCache<Pair<String, String>>>()
+
         private val KRC_TIMED_LINE = Regex("""^\s*\[(\d+),(\d+)\](.*)$""")
-        private val KRC_WORD_TAG = Regex("""<\d+,\d+,\d+>""")
+        private val KRC_WORD_TAG = Regex("""<(\d+),(\d+),\d+>""")
         private val KRC_OFFSET = Regex("""^\s*\[offset:([+-]?\d+)\]\s*$""", setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE))
         private val KRC_LANGUAGE = Regex("""\[language:([^\]]+)\]""")
 
         /**
-         * 直接从单份解码后的 KRC 提取主歌词与翻译歌词，返回独立的 [SourceLyrics]：
-         * KRC 的 `[language:...]` `lyricContent` 与同一 KRC 的 `[startMs,durationMs]` 行严格按索引 1:1 对应，
-         * 因此不会出现 LRC/KRC 混用时的错行与延迟，也不会把译文拼进原文文本中。
+         * 直接从单份解码后的 KRC 提取逐字主歌词（转为 MeiloX 原生支持的 YRC 格式）与独立翻译歌词：
+         * - KRC 的 `<wordOffset,wordDuration,0>字` 转为 YRC 的 `(wordStartMs,wordDuration,0)字`，保留完整逐字时间轴；
+         * - `[language:...]` 的 `lyricContent` 与同一 KRC 的 `[startMs,durationMs]` 行严格按索引 1:1 对应，
+         *   不会出现 LRC/KRC 混用时的错行与延迟，也不会把译文拼进原文文本中。
          */
         internal fun parseKrcLyrics(krc: String): SourceLyrics? {
             val offsetHeader = KRC_OFFSET.find(krc)?.groupValues?.get(1)?.let { "[offset:$it]" }
             val translations = extractKrcTranslations(krc)
 
-            val mainLines = ArrayList<String>()
+            val yrcLines = ArrayList<String>()
+            val lrcLines = ArrayList<String>()
             val transLines = ArrayList<String>()
             if (offsetHeader != null) {
-                mainLines += offsetHeader
+                yrcLines += offsetHeader
+                lrcLines += offsetHeader
                 if (translations != null) transLines += offsetHeader
             }
 
             var lineIndex = 0
+            var hasVerbatim = false
             var hasNonBlankMain = false
             var hasNonBlankTrans = false
             for (rawLine in krc.lineSequence()) {
                 val match = KRC_TIMED_LINE.matchEntire(rawLine) ?: continue
                 val startMs = match.groupValues[1].toLongOrNull() ?: continue
+                val durationMs = match.groupValues[2].toLongOrNull()?.coerceAtLeast(1L) ?: 1L
                 val body = match.groupValues[3]
-                val mainText = KRC_WORD_TAG.replace(body, "").trim()
-                val ts = formatLrcTimestamp(startMs)
+                val plainText = KRC_WORD_TAG.replace(body, "").trim()
 
                 val transText = translations?.getOrNull(lineIndex)
                     ?.trim()
@@ -597,20 +663,53 @@ class KugouClient(
                     .orEmpty()
                 lineIndex++
 
-                if (mainText.isNotEmpty()) {
-                    hasNonBlankMain = true
-                    mainLines += "[$ts]$mainText"
-                    if (translations != null) {
-                        if (transText.isNotEmpty()) hasNonBlankTrans = true
-                        // 即使当前行无译文也保留空时间戳，防止 LRCParser 把下一行译文吸附到当前行。
-                        transLines += "[$ts]$transText"
+                if (plainText.isEmpty()) continue
+                hasNonBlankMain = true
+
+                val wordMatches = KRC_WORD_TAG.findAll(body).toList()
+                val firstWordStartMs: Long
+                if (wordMatches.isNotEmpty()) {
+                    hasVerbatim = true
+                    var firstStart: Long? = null
+                    val yrcBody = buildString {
+                        for (idx in wordMatches.indices) {
+                            val wm = wordMatches[idx]
+                            val wordOffset = wm.groupValues[1].toLongOrNull() ?: 0L
+                            val wordDuration = wm.groupValues[2].toLongOrNull()?.coerceAtLeast(1L) ?: 1L
+                            val textStart = wm.range.last + 1
+                            val textEnd = wordMatches.getOrNull(idx + 1)?.range?.first ?: body.length
+                            val tokenText = body.substring(textStart, textEnd)
+                            if (tokenText.isEmpty()) continue
+                            val wordStart = startMs + wordOffset
+                            if (firstStart == null) firstStart = wordStart
+                            append('(').append(wordStart).append(',').append(wordDuration).append(",0)")
+                            append(tokenText)
+                        }
                     }
+                    firstWordStartMs = firstStart ?: startMs
+                    if (yrcBody.isNotEmpty()) {
+                        yrcLines += "[$startMs,$durationMs]$yrcBody"
+                    } else {
+                        yrcLines += "[$startMs,$durationMs]($startMs,$durationMs,0)$plainText"
+                    }
+                } else {
+                    firstWordStartMs = startMs
+                    yrcLines += "[$startMs,$durationMs]($startMs,$durationMs,0)$plainText"
+                }
+
+                val ts = formatLrcTimestamp(firstWordStartMs)
+                lrcLines += "[$ts]$plainText"
+                if (translations != null) {
+                    if (transText.isNotEmpty()) hasNonBlankTrans = true
+                    // 保留空译文时间戳占位，防止 LRCParser 把下一行译文吸附到当前行。
+                    transLines += "[$ts]$transText"
                 }
             }
 
             if (!hasNonBlankMain) return null
+            val mainText = (if (hasVerbatim) yrcLines else lrcLines).joinToString("\n")
             return SourceLyrics(
-                text = mainLines.joinToString("\n"),
+                text = mainText,
                 translation = if (hasNonBlankTrans) transLines.joinToString("\n") else null,
             )
         }

@@ -51,7 +51,11 @@ internal fun buildLyricVariants(
         }
     }
     sources.filterIsInstance<LyricSourceData.Provider>().firstOrNull()?.let { source ->
-        addVersion(LyricSource.Provider, false) { LRCParser.parse(source.lyric.text, source.lyric.translation) }
+        if (YRCParser.canParse(source.lyric.text)) {
+            addVersion(LyricSource.Provider, true) { YRCParser.parse(source.lyric.text, source.lyric.translation) }
+        } else {
+            addVersion(LyricSource.Provider, false) { LRCParser.parse(source.lyric.text, source.lyric.translation) }
+        }
     }
 }
 
